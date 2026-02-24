@@ -1,7 +1,11 @@
-import type { NextConfig } from "next";
-
-const nextConfig: NextConfig = {
-  /* config options here */
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  output: 'export',
+  // Note: Next.js native Image optimization requires a server. 
+  // For static mobile apps, we must use unoptimized images.
+  images: {
+    unoptimized: true, 
+  },
 };
 
-export default nextConfig;
+module.exports = nextConfig;
