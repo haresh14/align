@@ -3,24 +3,20 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import { useLogStore } from '@/hooks/useLogStore';
-import MoodEnergySelector from '@/components/features/MoodEnergySelector';
-import SymptomTracker from '@/components/features/SymptomTracker';
 import Auth from '@/components/features/Auth';
 import TrendDashboard from '@/components/features/TrendDashboard';
-import InterventionTracker from '@/components/features/InterventionTracker';
-import { CheckCircle2, Loader2, AlertCircle, LogOut, Home, PlusCircle, BarChart2 } from 'lucide-react';
+import LogWizard from '@/components/features/LogWizard';
+import { Loader2, LogOut, Home, BarChart2, PlusCircle, CalendarCheck } from 'lucide-react';
 
 export default function AppRouter() {
   const [session, setSession] = useState<any>(null);
   const [isCheckingSession, setIsCheckingSession] = useState(true);
-  const [isHydrating, setIsHydrating] = useState(false);
   
-  // NEW: Navigation State
-  const [activeTab, setActiveTab] = useState<'log' | 'dashboard'>('log');
+  const [activeTab, setActiveTab] = useState<'home' | 'dashboard'>('home');
+  const [isLogging, setIsLogging] = useState(false); // Controls the Wizard Modal
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const logState = useLogStore();
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -31,37 +27,24 @@ export default function AppRouter() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
     });
-
     return () => subscription.unsubscribe();
   }, []);
 
+  // Hydrate today's data in the background so the wizard is ready if they open it
   useEffect(() => {
     if (!session?.user) return;
-
     const fetchTodayLog = async () => {
-      setIsHydrating(true);
-      try {
-        const { data, error } = await supabase
-          .from('daily_logs')
-          .select('*')
-          .eq('user_id', session.user.id)
-          .eq('log_date', logState.logDate)
-          .single();
+      const { data } = await supabase
+        .from('daily_logs')
+        .select('*')
+        .eq('user_id', session.user.id)
+        .eq('log_date', logState.logDate)
+        .single();
 
-        if (error && error.code !== 'PGRST116') {
-          console.error('Error fetching log:', error);
-        }
-
-        if (data) {
-          logState.hydrateLog({ metrics: data.metrics || {}, symptoms: data.symptoms || {}, notes: data.notes || '' });
-        } else {
-          logState.hydrateLog({ metrics: {}, symptoms: {}, notes: '' });
-        }
-      } finally {
-        setIsHydrating(false);
+      if (data) {
+        logState.hydrateLog({ metrics: data.metrics || {}, symptoms: data.symptoms || {}, notes: data.notes || '' });
       }
     };
-
     fetchTodayLog();
   }, [session?.user, logState.logDate]);
 
@@ -70,10 +53,9 @@ export default function AppRouter() {
     logState.resetLog();
   };
 
-  const handleSave = async () => {
+  const handleSaveLog = async () => {
     if (!session?.user) return;
     setIsSubmitting(true);
-    setStatus('idle');
 
     try {
       const payload = {
@@ -84,111 +66,101 @@ export default function AppRouter() {
         notes: logState.notes,
       };
 
-      const { error: dbError } = await supabase.from('daily_logs').upsert(payload, { onConflict: 'user_id, log_date' });
-      if (dbError) throw dbError;
-
-      setStatus('success');
-      setTimeout(() => setStatus('idle'), 3000);
+      await supabase.from('daily_logs').upsert(payload, { onConflict: 'user_id, log_date' });
+      
+      // Close wizard on success
+      setTimeout(() => {
+        setIsSubmitting(false);
+        setIsLogging(false); 
+      }, 500);
     } catch (error) {
       console.error('Failed to save log:', error);
-      setStatus('error');
-    } finally {
       setIsSubmitting(false);
     }
   };
 
   if (isCheckingSession) {
-    return <div className="flex items-center justify-center min-h-screen bg-slate-50 dark:bg-black text-teal-500"><Loader2 className="animate-spin w-10 h-10" /></div>;
+    return <div className="flex items-center justify-center min-h-screen"><Loader2 className="animate-spin text-teal-500 w-10 h-10" /></div>;
   }
 
   if (!session) return <Auth onLogin={() => {}} />;
 
-  if (isHydrating) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 dark:bg-black text-slate-400 gap-4">
-        <Loader2 className="animate-spin w-8 h-8 text-teal-500" />
-        <p className="text-sm font-medium">Loading your day...</p>
-      </div>
-    );
+  // Render the Wizard Modal on top of everything if active
+  if (isLogging) {
+    return <LogWizard userId={session.user.id} onClose={() => setIsLogging(false)} onSave={handleSaveLog} isSubmitting={isSubmitting} />;
   }
 
+  // The Clean Home Feed
   return (
     <main className="flex flex-col min-h-screen bg-slate-50 dark:bg-black text-slate-900 dark:text-slate-100">
-      {/* Dynamic Header */}
-      <header className="flex justify-between items-center pt-12 pb-6 px-6 bg-white dark:bg-slate-950 shadow-sm z-10 shrink-0">
+      <header className="flex justify-between items-center pt-12 pb-6 px-6 bg-white dark:bg-slate-950 shadow-sm z-10">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">{activeTab === 'log' ? 'Today' : 'Trends'}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">
+            {activeTab === 'home' ? 'Hello!' : 'Trends'}
+          </h1>
           <p className="text-sm text-slate-500 font-medium mt-1">
-            {activeTab === 'log' 
-              ? new Date(logState.logDate).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
+            {activeTab === 'home' 
+              ? new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
               : 'Your health at a glance'
             }
           </p>
         </div>
-        <button onClick={handleLogout} className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors">
+        <button onClick={handleLogout} className="p-2 text-slate-400 hover:text-slate-600 transition-colors">
           <LogOut size={20} />
         </button>
       </header>
 
-      {/* Scrollable Content Area */}
-      {/* We add pb-40 to ensure content isn't hidden behind the sticky save button AND the bottom nav */}
-      <div className="flex-1 overflow-y-auto px-6 py-8 pb-40">
-        
-        {/* VIEW 1: The Daily Log */}
-        {activeTab === 'log' && (
-          <div className="space-y-10">
-            <MoodEnergySelector />
-            <SymptomTracker />
-            <InterventionTracker userId={session.user.id} />
+      <div className="flex-1 overflow-y-auto px-6 py-8 pb-32 space-y-8">
+        {activeTab === 'home' && (
+          <>
+            {/* The Big Actionable Banner */}
+            <div className="bg-gradient-to-br from-teal-400 to-teal-600 rounded-3xl p-6 text-white shadow-lg shadow-teal-500/20 flex flex-col items-start gap-4">
+              <div>
+                <h2 className="text-xl font-bold mb-1">How was your day?</h2>
+                <p className="text-teal-50 opacity-90 text-sm">Take 10 seconds to check in with yourself.</p>
+              </div>
+              <button 
+                onClick={() => setIsLogging(true)}
+                className="bg-white text-teal-600 font-bold px-6 py-3 rounded-full flex items-center gap-2 active:scale-95 transition-transform shadow-sm"
+              >
+                <PlusCircle size={20} /> Log Today
+              </button>
+            </div>
+
+            {/* Placeholder for Recent Logs Feed */}
             <section>
-              <h2 className="text-lg font-semibold mb-3">Journal / Notes</h2>
-              <textarea
-                value={logState.notes}
-                onChange={(e) => logState.setNotes(e.target.value)}
-                placeholder="Anything else to note about today?"
-                className="w-full p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none h-32"
-              />
+              <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200 mb-4">Recent Entries</h3>
+              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-6 flex flex-col items-center justify-center text-center space-y-3">
+                <div className="bg-slate-50 dark:bg-slate-800 p-4 rounded-full">
+                  <CalendarCheck size={32} className="text-slate-400" />
+                </div>
+                <div>
+                  <p className="text-slate-700 dark:text-slate-300 font-medium">Your timeline is ready.</p>
+                  <p className="text-sm text-slate-500 mt-1">Logs will appear here once saved.</p>
+                </div>
+              </div>
             </section>
-          </div>
+          </>
         )}
 
-        {/* VIEW 2: The Dashboard */}
         {activeTab === 'dashboard' && (
-          <TrendDashboard 
-            userId={session.user.id} 
-            onAddEntry={() => setActiveTab('log')} 
-          />
+          <TrendDashboard userId={session.user.id} onAddEntry={() => setIsLogging(true)} />
         )}
       </div>
 
-      {/* Conditional Sticky Save Button (Only shows on Log Tab) */}
-      {activeTab === 'log' && (
-        <div className="fixed bottom-20 left-0 right-0 p-6 bg-gradient-to-t from-slate-50 via-slate-50 to-transparent dark:from-black dark:via-black pointer-events-none">
-          <button
-            onClick={handleSave}
-            disabled={isSubmitting || status === 'success'}
-            className="w-full flex items-center justify-center gap-2 py-4 rounded-full text-lg font-bold text-white bg-teal-500 hover:bg-teal-600 active:bg-teal-700 transition-all shadow-lg pointer-events-auto disabled:opacity-70"
-          >
-            {isSubmitting ? <Loader2 className="animate-spin" /> : status === 'success' ? <><CheckCircle2 /> Logged Successfully</> : status === 'error' ? <><AlertCircle /> Error</> : 'Save Daily Log'}
-          </button>
-        </div>
-      )}
-
-      {/* iOS/Android Native-Style Bottom Navigation Bar */}
+      {/* Bottom Navigation */}
       <nav className="fixed bottom-0 left-0 right-0 bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 pb-safe z-50">
         <div className="flex justify-around items-center h-20 px-4">
-          
           <button 
-            onClick={() => setActiveTab('log')}
-            className={`flex flex-col items-center justify-center w-full h-full space-y-1 transition-colors ${activeTab === 'log' ? 'text-teal-500' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'}`}
+            onClick={() => setActiveTab('home')}
+            className={`flex flex-col items-center justify-center w-full h-full space-y-1 transition-colors ${activeTab === 'home' ? 'text-teal-500' : 'text-slate-400'}`}
           >
-            <Home size={24} className={activeTab === 'log' ? 'fill-teal-500/20' : ''} />
-            <span className="text-[10px] font-semibold">Today</span>
+            <Home size={24} />
+            <span className="text-[10px] font-semibold">Home</span>
           </button>
 
-          {/* Center Floating Action Button Style for "Add" */}
           <button 
-            onClick={() => setActiveTab('log')}
+            onClick={() => setIsLogging(true)}
             className="flex flex-col items-center justify-center w-full h-full -mt-4"
           >
             <div className="bg-teal-500 text-white p-3 rounded-full shadow-lg shadow-teal-500/30 active:scale-95 transition-transform">
@@ -198,12 +170,11 @@ export default function AppRouter() {
 
           <button 
             onClick={() => setActiveTab('dashboard')}
-            className={`flex flex-col items-center justify-center w-full h-full space-y-1 transition-colors ${activeTab === 'dashboard' ? 'text-teal-500' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'}`}
+            className={`flex flex-col items-center justify-center w-full h-full space-y-1 transition-colors ${activeTab === 'dashboard' ? 'text-teal-500' : 'text-slate-400'}`}
           >
             <BarChart2 size={24} />
             <span className="text-[10px] font-semibold">Trends</span>
           </button>
-
         </div>
       </nav>
     </main>
